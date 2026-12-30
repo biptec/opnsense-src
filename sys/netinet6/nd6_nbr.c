@@ -736,18 +736,18 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 	}
 
 	ifa = (struct ifaddr *)in6ifa_ifpwithaddr(ifp, &taddr6);
-	if (ifa != NULL && ifa->ifa_carp != NULL) {
+	if (ifa != NULL && ifa->ifa_carp != NULL &&
+	    !(*carp_master_p)(ifa)) {
 		/*
-		 * Silently ignore NAs for CARP addresses if we are not
-		 * the CARP master.
+		 * The owner can be a neighbor on an independently connected
+		 * prefix.  Let a solicited reply resolve our dynamic entry
+		 * below, without treating the standby VIP as a duplicate.
+		 * Keep ignoring unsolicited advertisements for this VIP.
 		 */
-		if (!(*carp_master_p)(ifa)) {
-			nd6log((LOG_DEBUG,
-			    "nd6_na_input: NA for BACKUP CARP address %s\n",
-			    ip6_sprintf(ip6bufs, &taddr6)));
-			ifa_free(ifa);
+		ifa_free(ifa);
+		ifa = NULL;
+		if (!is_solicited)
 			goto freeit;
-		}
 	}
 	/*
 	 * Target address matches one of my interface address.

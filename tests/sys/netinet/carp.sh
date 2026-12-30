@@ -826,6 +826,7 @@ source_selection_v6_body()
 	vnet_mkjail carp_src_b ${epair}b
 	for side in a b; do
 		jexec carp_src_${side} sysctl net.inet.carp.preempt=1
+		jexec carp_src_${side} ifconfig lo0 up
 		jexec carp_src_${side} ifconfig ${epair}${side} inet6 \
 		    2001:db8:60::${side}/64 up no_dad
 	done
@@ -833,6 +834,12 @@ source_selection_v6_body()
 	wait_for_vhid_state carp_src_a ${epair}a 1 MASTER
 	jexec carp_src_b ifconfig ${epair}b inet6 add vhid 1 advskew 100 ${vip}/128
 	wait_for_vhid_state carp_src_b ${epair}b 1 BACKUP
+
+	# A more specific route through the peer models a routed VIP.
+	# No source address is bound by the caller.
+	atf_check -o ignore jexec carp_src_b route add -inet6 -host ${vip} 	    2001:db8:60::a
+	atf_check -s exit:0 -o match:"2001:db8:60::b --> ${vip}" 	    jexec carp_src_b ping -6 -n -t 5 -c 1 ${vip}
+	atf_check -o ignore jexec carp_src_b route delete -inet6 -host ${vip}
 
 	# The ordinary prefix stays connected on both sides.  Rule 1 must
 	# not turn the peer's VIP into the standby router's source address.

@@ -810,6 +810,24 @@ route_ownership_mixed_cleanup()
 	vnet_cleanup
 }
 
+check_vip_source_v6()
+{
+	local owner="$1" standby="$2" vip="$3"
+
+	# Model an IPv6 route via the peer, then resolve the owner on-link.
+	# Neither request binds an explicit source address.
+	atf_check -o ignore jexec carp_src_${standby} route add -inet6 \
+	    -host ${vip} 2001:db8:60::${owner}
+	atf_check -o match:"2001:db8:60::${standby} --> ${vip}" \
+	    jexec carp_src_${standby} ping -6 -n -t 5 -c 1 ${vip}
+	atf_check -o ignore jexec carp_src_${standby} route delete \
+	    -inet6 -host ${vip}
+	atf_check -o match:"2001:db8:60::${standby} --> ${vip}" \
+	    jexec carp_src_${standby} ping -6 -n -t 5 -c 1 ${vip}
+	atf_check -o match:"${vip} --> ${vip}" \
+	    jexec carp_src_${owner} ping -6 -n -t 5 -c 1 ${vip}
+}
+
 atf_test_case "source_selection_v6" "cleanup"
 source_selection_v6_head()
 {
@@ -835,26 +853,12 @@ source_selection_v6_body()
 	jexec carp_src_b ifconfig ${epair}b inet6 add vhid 1 advskew 100 ${vip}/128
 	wait_for_vhid_state carp_src_b ${epair}b 1 BACKUP
 
-	# A more specific route through the peer models a routed VIP.
-	# No source address is bound by the caller.
-	atf_check -o ignore jexec carp_src_b route add -inet6 -host ${vip} 	    2001:db8:60::a
-	atf_check -s exit:0 -o match:"2001:db8:60::b --> ${vip}" 	    jexec carp_src_b ping -6 -n -t 5 -c 1 ${vip}
-	atf_check -o ignore jexec carp_src_b route delete -inet6 -host ${vip}
-
-	# The ordinary prefix stays connected on both sides.  Rule 1 must
-	# not turn the peer's VIP into the standby router's source address.
-	atf_check -s exit:0 -o match:"2001:db8:60::b --> ${vip}" \
-	    jexec carp_src_b ping -6 -n -t 5 -c 1 ${vip}
-	atf_check -s exit:0 -o match:"${vip} --> ${vip}" \
-	    jexec carp_src_a ping -6 -n -t 5 -c 1 ${vip}
+	check_vip_source_v6 a b ${vip}
 
 	jexec carp_src_a ifconfig ${epair}a vhid 1 advskew 200
 	wait_for_vhid_state carp_src_a ${epair}a 1 BACKUP
 	wait_for_vhid_state carp_src_b ${epair}b 1 MASTER
-	atf_check -s exit:0 -o match:"2001:db8:60::a --> ${vip}" \
-	    jexec carp_src_a ping -6 -n -t 5 -c 1 ${vip}
-	atf_check -s exit:0 -o match:"${vip} --> ${vip}" \
-	    jexec carp_src_b ping -6 -n -t 5 -c 1 ${vip}
+	check_vip_source_v6 b a ${vip}
 }
 
 source_selection_v6_cleanup()

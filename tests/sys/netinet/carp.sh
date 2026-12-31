@@ -605,6 +605,55 @@ nd6_ns_source_mac_cleanup()
 }
 
 
+atf_test_case "nd6_ns_linklocal_gateway" "cleanup"
+nd6_ns_linklocal_gateway_head()
+{
+	atf_set descr 'Resolve a link-local next hop from a CARP VIP using the interface link-local address'
+	atf_set require.user root
+}
+
+nd6_ns_linklocal_gateway_body()
+{
+	carp_init
+	epair=$(vnet_mkepair)
+	vip=2001:db8:61::10
+	vnet_mkjail carp_nd_src ${epair}a
+	vnet_mkjail carp_nd_gw ${epair}b
+	for side in src gw; do
+		jexec carp_nd_${side} ifconfig lo0 up
+	done
+	jexec carp_nd_src ifconfig ${epair}a inet6 2001:db8:61::a/64 up no_dad
+	jexec carp_nd_gw ifconfig ${epair}b inet6 2001:db8:61::b/64 up no_dad
+	jexec carp_nd_src ifconfig ${epair}a inet6 add vhid 1 ${vip}/128
+	wait_for_vhid_state carp_nd_src ${epair}a 1 MASTER
+	src=$(jexec carp_nd_src ifconfig ${epair}a | awk '/inet6 fe80:/ {split($2,a,"%"); print a[1]; exit}')
+	gw=$(jexec carp_nd_gw ifconfig ${epair}b | awk '/inet6 fe80:/ {split($2,a,"%"); print a[1]; exit}')
+	[ -n "${src}" ] && [ -n "${gw}" ] || atf_fail "missing link-local address"
+	atf_check -o ignore jexec carp_nd_src route add -inet6 -host \
+	    2001:db8:61::b ${gw}%${epair}a
+	jexec carp_nd_src ndp -d ${gw}%${epair}a >/dev/null 2>&1 || true
+	atf_check -o not-match:"${gw}%" jexec carp_nd_src ndp -an
+
+	# Capture the first NS on the wire, before any retries or reply traffic.
+	jexec carp_nd_gw timeout 8 tcpdump -p -n -l -i ${epair}b -c 1 \
+	    'icmp6 and ip6[40] == 135' >ns.out 2>ns.err &
+	pid=$!
+	for i in $(seq 1 50); do
+		grep -q 'listening on' ns.err && break
+		sleep 0.1
+	done
+	grep -q 'listening on' ns.err || atf_fail "tcpdump failed to start"
+	atf_check -o ignore jexec carp_nd_src ping -6 -n -t 4 -c 1 \
+	    -S ${vip} 2001:db8:61::b
+	wait ${pid} || atf_fail "no solicitation received"
+	atf_check -o match:" ${src} > .*who has ${gw}," cat ns.out
+}
+
+nd6_ns_linklocal_gateway_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case "switch" "cleanup"
 switch_head()
 {
@@ -959,6 +1008,7 @@ atf_init_test_cases()
 	atf_add_test_case "unicast_ll_v6"
 	atf_add_test_case "negative_demotion"
 	atf_add_test_case "nd6_ns_source_mac"
+	atf_add_test_case "nd6_ns_linklocal_gateway"
 	atf_add_test_case "switch"
 	atf_add_test_case "route_ownership_v4"
 	atf_add_test_case "route_ownership_v6"

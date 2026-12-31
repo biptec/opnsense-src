@@ -393,6 +393,29 @@ nd6_proxy_fill_sdl(struct ifnet *ifp, const struct in6_addr *taddr6,
 	return (ifa);
 }
 
+/* Keep the selected source if no usable non-CARP link-local exists. */
+static void
+nd6_ns_carp_linklocal(struct ifnet *ifp, struct in6_addr *src)
+{
+	struct ifaddr *ifa;
+	struct in6_ifaddr *ia;
+
+	NET_EPOCH_ASSERT();
+	CK_STAILQ_FOREACH(ifa, &ifp->if_addrhead, ifa_link) {
+		if (ifa->ifa_addr->sa_family != AF_INET6 ||
+		    ifa->ifa_carp != NULL ||
+		    !IN6_IS_ADDR_LINKLOCAL(IFA_IN6(ifa)))
+			continue;
+		ia = (struct in6_ifaddr *)ifa;
+		if ((ia->ia6_flags & (IN6_IFF_NOTREADY | IN6_IFF_ANYCAST |
+		    IN6_IFF_DETACHED | IN6_IFF_DEPRECATED)) != 0 ||
+		    IFA6_IS_DEPRECATED(ia))
+			continue;
+		*src = *IA6_IN6(ia);
+		break;
+	}
+}
+
 /*
  * Output a Neighbor Solicitation Message. Caller specifies:
  *	- ICMP6 header source IP6 address
@@ -523,6 +546,15 @@ nd6_ns_output_fib(struct ifnet *ifp, const struct in6_addr *saddr6,
 				ifa_free(ifa);
 				goto bad;
 			}
+			/*
+			 * A routed VIP need not be on-link at the next hop.
+			 * Resolve a link-local neighbor from the interface's
+			 * own address, but only after checking VIP ownership.
+			 */
+			if (ifa != NULL && ifa->ifa_carp != NULL &&
+			    IN6_IS_ADDR_LINKLOCAL(taddr6) &&
+			    !IN6_IS_ADDR_LINKLOCAL(&ip6->ip6_src))
+				nd6_ns_carp_linklocal(ifp, &ip6->ip6_src);
 		}
 		if (ifa != NULL)
 			ifa_free(ifa);

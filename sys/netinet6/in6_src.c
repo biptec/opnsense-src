@@ -94,6 +94,7 @@
 #include <netinet/in_systm.h>
 #include <netinet/ip.h>
 #include <netinet/in_pcb.h>
+#include <netinet/ip_carp.h>
 #include <netinet/ip_var.h>
 #include <netinet/udp.h>
 #include <netinet/udp_var.h>
@@ -321,6 +322,15 @@ in6_selectsrc(uint32_t fibnum, struct sockaddr_in6 *dstsock,
 				continue;
 		}
 		if (!V_ip6_use_deprecated && IFA6_IS_DEPRECATED(ia))
+			continue;
+
+		/*
+		 * A standby CARP address remains configured while its owner
+		 * is reached through a peer.  Exclude it before rule 1 can
+		 * select the destination itself as the source.
+		 */
+		if (ia->ia_ifa.ifa_carp != NULL &&
+		    (carp_master_p == NULL || !carp_master_p(&ia->ia_ifa)))
 			continue;
 
 		/* If jailed only take addresses of the jail into account. */

@@ -810,6 +810,62 @@ route_ownership_mixed_cleanup()
 	vnet_cleanup
 }
 
+check_vip_source_v6()
+{
+	local owner="$1" standby="$2" vip="$3"
+
+	# Model an IPv6 route via the peer, then resolve the owner on-link.
+	# Neither request binds an explicit source address.
+	atf_check -o ignore jexec carp_src_${standby} route add -inet6 \
+	    -host ${vip} 2001:db8:60::${owner}
+	atf_check -o match:"2001:db8:60::${standby} --> ${vip}" \
+	    jexec carp_src_${standby} ping -6 -n -t 5 -c 1 ${vip}
+	atf_check -o ignore jexec carp_src_${standby} route delete \
+	    -inet6 -host ${vip}
+	atf_check -o match:"2001:db8:60::${standby} --> ${vip}" \
+	    jexec carp_src_${standby} ping -6 -n -t 5 -c 1 ${vip}
+	atf_check -o match:"${vip} --> ${vip}" \
+	    jexec carp_src_${owner} ping -6 -n -t 5 -c 1 ${vip}
+}
+
+atf_test_case "source_selection_v6" "cleanup"
+source_selection_v6_head()
+{
+	atf_set descr 'Only the CARP owner may automatically select an IPv6 VIP as source'
+	atf_set require.user root
+}
+
+source_selection_v6_body()
+{
+	carp_init
+	epair=$(vnet_mkepair)
+	vip=2001:db8:60::10
+	vnet_mkjail carp_src_a ${epair}a
+	vnet_mkjail carp_src_b ${epair}b
+	for side in a b; do
+		jexec carp_src_${side} sysctl net.inet.carp.preempt=1
+		jexec carp_src_${side} ifconfig lo0 up
+		jexec carp_src_${side} ifconfig ${epair}${side} inet6 \
+		    2001:db8:60::${side}/64 up no_dad
+	done
+	jexec carp_src_a ifconfig ${epair}a inet6 add vhid 1 advskew 0 ${vip}/128
+	wait_for_vhid_state carp_src_a ${epair}a 1 MASTER
+	jexec carp_src_b ifconfig ${epair}b inet6 add vhid 1 advskew 100 ${vip}/128
+	wait_for_vhid_state carp_src_b ${epair}b 1 BACKUP
+
+	check_vip_source_v6 a b ${vip}
+
+	jexec carp_src_a ifconfig ${epair}a vhid 1 advskew 200
+	wait_for_vhid_state carp_src_a ${epair}a 1 BACKUP
+	wait_for_vhid_state carp_src_b ${epair}b 1 MASTER
+	check_vip_source_v6 b a ${vip}
+}
+
+source_selection_v6_cleanup()
+{
+	vnet_cleanup
+}
+
 atf_test_case "route_ownership_v6_host" "cleanup"
 route_ownership_v6_host_head()
 {
@@ -908,6 +964,7 @@ atf_init_test_cases()
 	atf_add_test_case "route_ownership_v6"
 	atf_add_test_case "route_ownership_shared"
 	atf_add_test_case "route_ownership_mixed"
+	atf_add_test_case "source_selection_v6"
 	atf_add_test_case "route_ownership_v6_host"
 	atf_add_test_case "route_ownership_mixed_reverse"
 }
